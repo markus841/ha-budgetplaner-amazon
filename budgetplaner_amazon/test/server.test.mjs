@@ -59,6 +59,20 @@ test('Bedienseite sieht von selbst nach, bis der Schritt fertig ist – auch nac
     assert.equal(await page.locator('.doing').count(), 0);
   } finally { mock.ctl.mfaDelay = 0; await b.close(); await post('/api/reset', {}); }
 });
+test('Offene Bedienseite zeigt auch, was im Hintergrund geschah (taeglicher Abruf), ohne neu Laden – und stoert dabei keine Eingabe', async () => {
+  const b = await chromium.launch(); const page = await b.newPage();
+  try {
+    await page.addInitScript(() => { window.IDLE_POLL = 300; });
+    await page.goto(base + '/');
+    await page.fill('#em', 'halb getippt'); await page.focus('#em');
+    const app = await import('../src/app.mjs');
+    await app.connect('plain@test.de', 'geheim'); // wie ein Lauf im Hintergrund, nicht von dieser Seite angestossen
+    await new Promise((r) => setTimeout(r, 900));
+    assert.equal(await page.inputValue('#em'), 'halb getippt', 'waehrend der Eingabe wird nicht neu gezeichnet');
+    await page.evaluate(() => { document.getElementById('em').value = ''; document.activeElement.blur(); });
+    await page.waitForSelector('.pill:text("verbunden")', { timeout: 3000 });
+  } finally { await b.close(); await post('/api/reset', {}); }
+});
 test('Nur ueber den Ingress erreichbar, wenn so eingestellt', async () => {
   process.env.INGRESS_ONLY = '1';
   try { assert.equal((await fetch(base + '/api/status')).status, 403); } finally { delete process.env.INGRESS_ONLY; }

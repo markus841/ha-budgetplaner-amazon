@@ -29,15 +29,20 @@ const $ = (h) => { const t = document.createElement('template'); t.innerHTML = h
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c]));
 const fmt = (s) => s ? new Date(s).toLocaleString('de-DE', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) : '–';
 const PILL = { ok:['verbunden',''], new:['nicht verbunden','warn'], ask:['Amazon fragt nach','warn'], attention:['braucht dich','warn'], locked:['gesperrt','err'] };
-let s = null, wait = false, timer = null;
+let s = null, wait = false, timer = null, drawn = '', wasBusy = false;
 // Schritte bei Amazon laufen im Add-on weiter; die Seite fragt den Stand ab, solange etwas laeuft (auch nach neu Laden).
 async function call(path, body) {
   clearTimeout(timer);
   if (body) { wait = true; draw(); }
   try { const r = await fetch('api/' + path, { method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); s = await r.json(); }
   catch (e) { if (body) alert('Add-on nicht erreichbar: ' + e.message); }
-  wait = false; draw();
-  if (!s || s.busy) timer = setTimeout(() => call('status'), 2000);
+  wait = false;
+  // Im Ruhezustand nur neu zeichnen, wenn sich etwas geaendert hat und gerade niemand tippt (Neuzeichnen nimmt dem Feld den Fokus)
+  const sig = JSON.stringify(s), typing = ['em', 'pw', 'ans'].some((k) => { const el = document.getElementById(k); return el && (el.value || el === document.activeElement); });
+  if (body || s?.busy || wasBusy || (sig !== drawn && !typing)) { drawn = sig; draw(); } // wasBusy: das Ergebnis eines Schritts immer zeigen
+  wasBusy = !!s?.busy;
+  // solange etwas laeuft alle 2 s, sonst alle 30 s (taeglicher Abruf im Hintergrund)
+  timer = setTimeout(() => call('status'), !s || s.busy ? 2000 : (window.IDLE_POLL ?? 30000));
 }
 const secs = (since) => Math.max(0, Math.round((Date.now() - new Date(since)) / 1000));
 function draw() {

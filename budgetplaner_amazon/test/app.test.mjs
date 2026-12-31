@@ -89,7 +89,7 @@ test('Amazon reagiert nicht rechtzeitig: Rueckfrage bleibt offen ("Nachsehen"), 
     await app.connect('otp@test.de', 'geheim');
     const s = await app.answer('123456');
     assert.equal(s.status, 'ask'); assert.equal(s.ask.state, 'pending'); assert.ok(s.ask.shot);
-    assert.match(s.log[0].text, /\/ap\//);
+    assert.match(s.log[0].text, /\/ap\//); assert.match(s.log[0].text, /Netz: POST \/ap\/mfa → keine Antwort/);
     await new Promise((r) => setTimeout(r, 2400));
     const t = await app.answer('');
     assert.equal(t.status, 'ok');

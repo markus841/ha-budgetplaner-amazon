@@ -79,6 +79,14 @@ async function submit(s, field) {
   let navigated = false;
   const onNav = (f) => { if (f === page.mainFrame()) navigated = true; };
   page.on('framenavigated', onNav);
+  // Was geschieht nach dem Klick im Netz? Nur Seitenaufrufe des Hauptfensters, nur Methode, Pfad und Ergebnis (keine Parameter).
+  const net = [];
+  const doc = (r) => r.isNavigationRequest() && r.frame() === page.mainFrame();
+  const entry = (r) => net.find((n) => n.r === r);
+  const onReq = (r) => { if (doc(r)) net.push({ r, text: `${r.method()} ${new URL(r.url()).pathname}`, result: 'keine Antwort' }); };
+  const onRes = (res) => { const n = entry(res.request()); if (n) n.result = String(res.status()); };
+  const onFail = (r) => { const n = entry(r); if (n) n.result = `abgebrochen (${String(r.failure()?.errorText ?? '?').slice(0, 40)})`; };
+  page.on('request', onReq); page.on('response', onRes); page.on('requestfailed', onFail);
   try {
     const b = await vis(page, SEL.submit);
     if (b) await b.click({ noWaitAfter: true, timeout: 15000 }); else await field.press('Enter', { noWaitAfter: true, timeout: 15000 });
@@ -94,7 +102,10 @@ async function submit(s, field) {
     if (changed) await settle(page);
     s.after = pathOf(page);
     return changed;
-  } finally { page.off('framenavigated', onNav); }
+  } finally {
+    page.off('framenavigated', onNav); page.off('request', onReq); page.off('response', onRes); page.off('requestfailed', onFail);
+    s.net = net.length ? net.slice(-6).map((n) => `${n.text} → ${n.result}`).join(', ') : 'kein Seitenaufruf';
+  }
 }
 const PENDING = { state: 'pending', message: 'Amazon hat auf die Eingabe noch nicht reagiert' };
 
@@ -143,13 +154,13 @@ async function finish(s, d, keep) {
     if (pages) {
       const storageState = await s.context.storageState();
       await close(s);
-      return { state: 'in', after: s.after, pages, storageState, orderIds: [...new Set(pages[0].html.match(/\b\d{3}-\d{7}-\d{7}\b/g) ?? [])].length };
+      return { state: 'in', after: s.after, net: s.net, pages, storageState, orderIds: [...new Set(pages[0].html.match(/\b\d{3}-\d{7}-\d{7}\b/g) ?? [])].length };
     }
     d = await advance(s); // Amazon wollte fuer die Bestellungen doch noch etwas
     if (d.state === 'in') d = { state: 'unknown', message: 'Bestellseite nicht erreichbar' };
   }
   const shot = (await within(s.page.screenshot({ type: 'jpeg', quality: 55 }).catch(() => null), 8000, null))?.toString('base64');
-  const out = { state: d.state, message: d.message, shot, url: s.page.url().split('?')[0], after: s.after ?? pathOf(s.page) };
+  const out = { state: d.state, message: d.message, shot, url: s.page.url().split('?')[0], after: s.after ?? pathOf(s.page), net: s.net };
   const interactive = ['code', 'captcha', 'approval', 'unknown', 'pending'].includes(d.state);
   if (keep && interactive) { sessions.set(s.id, s); touch(s); return { ...out, session: s.id }; }
   if (d.state === 'unknown') out.html = await s.page.content().catch(() => undefined);

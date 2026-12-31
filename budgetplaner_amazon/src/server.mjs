@@ -17,9 +17,12 @@ export const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && path.startsWith('/api/')) {
       let raw = ''; for await (const c of req) { raw += c; if (raw.length > 1e5) throw new Error('zu gross'); }
       const b = raw ? JSON.parse(raw) : {};
-      if (path === '/api/connect') return json(res, await app.connect(b.email, b.password));
-      if (path === '/api/answer') return json(res, await app.answer(String(b.text ?? '')));
-      if (path === '/api/run') return json(res, await app.run(false));
+      // Schritte bei Amazon dauern bis zu Minuten: nur anstossen und sofort antworten, die Bedienseite fragt den Stand ab
+      // (eine wartende Anfrage brechen Browser und Zwischenstationen ab, und die Seite stand dann still).
+      const kick = (p) => { p.catch((e) => console.error('[amazon]', e.message)); return json(res, app.status()); };
+      if (path === '/api/connect') return kick(app.connect(b.email, b.password));
+      if (path === '/api/answer') return kick(app.answer(String(b.text ?? '')));
+      if (path === '/api/run') return kick(app.run(false));
       if (path === '/api/reset') return json(res, await app.reset());
     }
     res.writeHead(404); res.end('nicht gefunden');

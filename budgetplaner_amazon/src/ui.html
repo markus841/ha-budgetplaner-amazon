@@ -19,6 +19,7 @@
   img.shot { width:100%; border-radius:10px; border:1px solid var(--line); margin-bottom:12px; background:#fff; }
   ul { list-style:none; margin:0; padding:0; font-size:12.5px; color:var(--mu); } li { padding:6px 0; border-top:1px solid var(--line); } li b { color:var(--tx); font-weight:500; }
   .msg { border:1px solid var(--amber); color:var(--amber); border-radius:12px; padding:10px 12px; font-size:13.5px; }
+  .doing { border:1px solid var(--lime, #BED730); border-radius:12px; padding:10px 12px; font-size:13.5px; margin-bottom:12px; }
 </style></head><body><main>
   <h1>Amazon-Bestellungen</h1>
   <div id="root"><section><p>Lade …</p></section></div>
@@ -28,18 +29,23 @@ const $ = (h) => { const t = document.createElement('template'); t.innerHTML = h
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c]));
 const fmt = (s) => s ? new Date(s).toLocaleString('de-DE', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) : '–';
 const PILL = { ok:['verbunden',''], new:['nicht verbunden','warn'], ask:['Amazon fragt nach','warn'], attention:['braucht dich','warn'], locked:['gesperrt','err'] };
-let s = null, wait = false;
+let s = null, wait = false, timer = null;
+// Schritte bei Amazon laufen im Add-on weiter; die Seite fragt den Stand ab, solange etwas laeuft (auch nach neu Laden).
 async function call(path, body) {
-  wait = true; draw();
+  clearTimeout(timer);
+  if (body) { wait = true; draw(); }
   try { const r = await fetch('api/' + path, { method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); s = await r.json(); }
-  catch (e) { alert('Add-on nicht erreichbar: ' + e.message); }
+  catch (e) { if (body) alert('Add-on nicht erreichbar: ' + e.message); }
   wait = false; draw();
+  if (!s || s.busy) timer = setTimeout(() => call('status'), 2000);
 }
+const secs = (since) => Math.max(0, Math.round((Date.now() - new Date(since)) / 1000));
 function draw() {
   if (!s) return;
   const [pt, pc] = PILL[s.status] ?? [s.status, 'warn'], dis = wait || s.busy ? 'disabled' : '';
   let h = '';
   if (!s.configured) h += `<div class="msg">Adresse und Token des Budget-Tools fehlen noch – bitte im Reiter „Konfiguration" des Add-ons eintragen.</div>`;
+  if (s.busy && s.doing) h += `<div class="doing"><b>${esc(s.doing.text)} …</b><br>läuft seit ${secs(s.doing.since)} s – das kann bis zu zwei Minuten dauern. Die Seite aktualisiert sich von selbst.</div>`;
   if (s.status !== 'new') {
     h += `<section><h2><span>${esc(s.email ?? 'Amazon')}</span><span class="pill ${pc}">${pt}</span></h2>
       ${s.message ? `<p style="color:var(--amber)">${esc(s.message)}</p>` : ''}
@@ -48,22 +54,22 @@ function draw() {
       <div class="line"><span>Bestellnummern auf der Seite</span><b>${s.orders ?? '–'}</b></div>
       <div class="line"><span>Lieferung ans Budget-Tool</span><b>${s.pendingPush ? 'steht noch aus' : 'erledigt'}</b></div>
       <div class="acts" style="margin-top:12px">
-        ${s.status === 'ok' ? `<button class="pri" ${dis} data-a="run">${wait ? 'Läuft …' : 'Jetzt abrufen'}</button>` : ''}
-        ${s.status === 'attention' ? `<button class="pri" ${dis} data-a="reconnect">${wait ? 'Läuft …' : 'Neu anmelden'}</button>` : ''}
+        ${s.status === 'ok' ? `<button class="pri" ${dis} data-a="run">Jetzt abrufen</button>` : ''}
+        ${s.status === 'attention' ? `<button class="pri" ${dis} data-a="reconnect">Neu anmelden</button>` : ''}
         <button class="danger" ${dis} data-a="reset">Zugangsdaten löschen</button></div></section>`;
   }
   if (s.ask) {
     h += `<section><h2>Amazon fragt nach</h2><p>${esc(s.message ?? '')}. So sieht die Seite gerade aus:</p>
       ${s.ask.shot ? `<img class="shot" alt="Amazon-Seite" src="data:image/jpeg;base64,${s.ask.shot}">` : ''}
       ${s.ask.state === 'pending' ? `<p>Deine Eingabe ist abgeschickt. Warte ein paar Sekunden und tippe dann auf „Nachsehen" – bitte keinen neuen Code senden.</p>` : s.ask.state === 'approval' ? `<p>Bestätige die Anmeldung über den Link oder die App und tippe dann auf „Nachsehen".</p>` : `<label>Deine Eingabe (Code bzw. Zeichen aus dem Bild)<input id="ans" autocomplete="one-time-code" inputmode="${s.ask.state === 'code' ? 'numeric' : 'text'}"></label>`}
-      <div class="acts">${s.ask.state === 'approval' || s.ask.state === 'pending' ? '' : `<button class="pri" ${dis} data-a="answer">${wait ? 'Sende …' : 'Senden'}</button>`}<button ${dis} data-a="look">Nachsehen</button></div></section>`;
+      <div class="acts">${s.ask.state === 'approval' || s.ask.state === 'pending' ? '' : `<button class="pri" ${dis} data-a="answer">Senden</button>`}<button ${dis} data-a="look">Nachsehen</button></div></section>`;
   }
   if (s.status === 'new' || s.status === 'locked') {
     h += `<section><h2>${s.status === 'locked' ? 'Neue Zugangsdaten' : 'Mit Amazon verbinden'}</h2>
       <p>Deine Amazon-Anmeldedaten bleiben auf diesem Gerät. An das Budget-Tool gehen nur die gelesenen Bestellseiten. Es wird genau ein Anmeldeversuch gemacht.</p>
       <label>E-Mail-Adresse oder Mobilnummer<input id="em" type="text" autocomplete="off" autocapitalize="off"></label>
       <label>Passwort<input id="pw" type="password" autocomplete="off"></label>
-      <div class="acts"><button class="pri" ${dis} data-a="connect">${wait ? 'Verbinde … (bis zu 1 Minute)' : 'Verbinden'}</button></div></section>`;
+      <div class="acts"><button class="pri" ${dis} data-a="connect">Verbinden</button></div></section>`;
   }
   h += `<section><h2>Verlauf</h2><ul>${(s.log ?? []).map((l) => `<li>${fmt(l.at)} · <b>${esc(l.text)}</b></li>`).join('') || '<li>Noch nichts</li>'}</ul></section>`;
   const keep = { em: document.getElementById('em')?.value, pw: document.getElementById('pw')?.value, ans: document.getElementById('ans')?.value };

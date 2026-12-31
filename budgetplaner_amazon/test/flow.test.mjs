@@ -78,6 +78,7 @@ test('Antwort auf den Code kommt verzoegert, aber innerhalb der Wartezeit: angem
   const r = await flow.start({ email: 'otp@test.de', password: 'geheim' });
   const ok = await flow.input(r.session, '123456');
   assert.equal(ok.state, 'in');
+  assert.match(ok.net, /POST \/ap\/mfa → 302/);
 }));
 
 test('Antwort haengt laenger als die Wartezeit: Sitzung bleibt offen, Code wird nicht doppelt gesendet, Nachsehen fuehrt zum Ziel', () => withCtl({ mfaDelay: 3000 }, 800, async () => {
@@ -86,6 +87,7 @@ test('Antwort haengt laenger als die Wartezeit: Sitzung bleibt offen, Code wird 
   const p = await flow.input(r.session, '123456');
   assert.equal(p.state, 'pending'); assert.equal(p.session, r.session); assert.ok(p.shot.length > 500);
   assert.match(p.after, /^\/ap\//, 'Adresse der Seite nach dem Klick wird gemeldet');
+  assert.match(p.net, /POST \/ap\/mfa → keine Antwort/, 'was nach dem Klick im Netz geschah, wird gemeldet');
   await wait(2800);
   const ok = await flow.input(r.session, '');
   assert.equal(ok.state, 'in'); assert.equal(mock.stats.otpAttempts - before, 1);

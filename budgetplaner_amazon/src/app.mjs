@@ -14,7 +14,7 @@ const opt = () => { const o = readJson(F.options, {}); return {
   hour: Number(o.hour ?? process.env.RUN_HOUR ?? 9) }; };
 
 let st = readJson(F.state, { status: 'new', log: [] });
-let ask = null, busy = false;
+let ask = null, busy = false, doing = null; // doing = was gerade laeuft (fuer die Bedienseite)
 const save = () => writeFileSync(F.state, JSON.stringify(st), { mode: 0o600 });
 const note = (text) => { st.log = [{ at: new Date().toISOString(), text }, ...(st.log ?? [])].slice(0, 30); };
 const day = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
@@ -22,7 +22,7 @@ const day = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 export function status() {
   const o = opt();
   return { status: st.status, email: st.email ? st.email.replace(/^(.).*(@.*)$/, '$1…$2') : null, message: st.message ?? null,
-    lastRun: st.lastRun ?? null, lastOk: st.lastOk ?? null, orders: st.orders ?? null, busy,
+    lastRun: st.lastRun ?? null, lastOk: st.lastOk ?? null, orders: st.orders ?? null, busy, doing: busy ? doing : null,
     ask: ask ? { state: ask.state, shot: ask.shot, message: ask.message ?? null } : null,
     pendingPush: existsSync(F.pending), configured: !!(o.url && o.token), log: (st.log ?? []).slice(0, 10) };
 }
@@ -61,7 +61,8 @@ const TEXT = { code: 'Amazon fragt nach einem Bestätigungscode', captcha: 'Amaz
 async function handle(r, auto) {
   st.lastRun = new Date().toISOString();
   ask = null;
-  const at = r.after ? ` · Seite: ${r.after}` : ''; // Adresse nach dem letzten Klick (ohne Parameter), hilft bei der Fehlersuche
+  // Adresse nach dem letzten Klick und Seitenaufrufe danach (ohne Parameter), hilft bei der Fehlersuche
+  const at = (r.after ? ` · Seite: ${r.after}` : '') + (r.net ? ` · Netz: ${r.net}` : '');
   if (r.state === 'in') {
     Object.assign(st, { status: 'ok', storageState: r.storageState, lastOk: st.lastRun, message: null, orders: r.orderIds });
     note(`Abruf ok · ${r.orderIds} Bestellnummern, ${r.pages.length} Seiten${at}`); save();
@@ -80,15 +81,15 @@ async function handle(r, auto) {
   save();
   return status();
 }
-const guard = async (fn) => {
+const guard = async (text, fn) => {
   if (busy) return status();
-  busy = true;
+  busy = true; doing = { text, since: new Date().toISOString() };
   try { await fn(); } catch (e) { note(`Fehler: ${e.message}`); st.message = e.message; save(); } finally { busy = false; }
   return status();
 };
 
 /** Neue Zugangsdaten (oder ohne Argumente: mit den gespeicherten neu anmelden). Genau ein Versuch. */
-export const connect = (email, password) => guard(async () => {
+export const connect = (email, password) => guard('Melde bei Amazon an', async () => {
   if (ask) { await flow.cancel(ask.session); ask = null; }
   if (email && password) Object.assign(st, { email: String(email).trim(), password: String(password), storageState: null });
   if (!st.email || !st.password) { st.message = 'E-Mail und Passwort fehlen'; return status(); }
@@ -96,9 +97,9 @@ export const connect = (email, password) => guard(async () => {
   return handle(await flow.start({ email: st.email, password: st.password, storageState: st.storageState ?? undefined }), false);
 });
 /** Antwort auf Amazons Rueckfrage; leer = nur nachsehen, ob die Bestaetigung durch ist. */
-export const answer = (text) => guard(async () => { if (!ask) return status(); return handle(await flow.input(ask.session, text), false); });
+export const answer = (text) => guard(text ? 'Sende deine Eingabe an Amazon und warte auf die Antwort' : 'Sehe bei Amazon nach', async () => { if (!ask) return status(); return handle(await flow.input(ask.session, text), false); });
 /** Abruf. auto = vom Zeitplan: nur im Zustand ok, nie mit Rueckfrage. */
-export const run = (auto) => guard(async () => {
+export const run = (auto) => guard('Lese die Bestellungen bei Amazon', async () => {
   if (st.status !== 'ok' || !st.email) return status();
   return handle(await flow.fetchOrders({ email: st.email, password: st.password, storageState: st.storageState ?? undefined }), auto);
 });

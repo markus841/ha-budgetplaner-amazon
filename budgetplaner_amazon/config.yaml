@@ -13,9 +13,8 @@ environment:
   INGRESS_ONLY: "1"
   DATA_DIR: /data
   TZ: Europe/Berlin
+# budget_url und token haben bewusst keinen Vorgabewert: Home Assistant verlangt sie dann vor dem ersten Start.
 options:
-  budget_url: ""
-  token: ""
   hour: 9
 schema:
   budget_url: url

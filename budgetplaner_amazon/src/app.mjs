@@ -55,23 +55,26 @@ export async function flush() {
 }
 
 const TEXT = { code: 'Amazon fragt nach einem Bestätigungscode', captcha: 'Amazon zeigt ein Bilderrätsel', approval: 'Amazon wartet auf deine Bestätigung (Link oder App)',
-  unknown: 'Amazon zeigt eine unbekannte Seite', rejected: 'Amazon hat die Anmeldung abgelehnt' };
+  unknown: 'Amazon zeigt eine unbekannte Seite', rejected: 'Amazon hat die Anmeldung abgelehnt',
+  pending: 'Amazon hat noch nicht reagiert – gleich auf „Nachsehen“ tippen' };
 
 async function handle(r, auto) {
   st.lastRun = new Date().toISOString();
   ask = null;
+  const at = r.after ? ` · Seite: ${r.after}` : ''; // Adresse nach dem letzten Klick (ohne Parameter), hilft bei der Fehlersuche
   if (r.state === 'in') {
     Object.assign(st, { status: 'ok', storageState: r.storageState, lastOk: st.lastRun, message: null, orders: r.orderIds });
-    note(`Abruf ok · ${r.orderIds} Bestellnummern, ${r.pages.length} Seiten`); save();
+    note(`Abruf ok · ${r.orderIds} Bestellnummern, ${r.pages.length} Seiten${at}`); save();
     await push({ status: 'ok', at: st.lastRun, pages: r.pages });
   } else if (r.state === 'rejected') {
-    Object.assign(st, { status: 'locked', message: r.message ?? TEXT.rejected }); note(`Abgelehnt: ${st.message}`); save();
+    Object.assign(st, { status: 'locked', message: r.message ?? TEXT.rejected }); note(`Abgelehnt: ${st.message}${at}`); save();
     await push({ status: 'locked', at: st.lastRun, message: st.message });
   } else if (r.session) {
     ask = { session: r.session, state: r.state, shot: r.shot, message: r.message };
-    Object.assign(st, { status: 'ask', message: TEXT[r.state] ?? TEXT.unknown }); note(st.message); save();
+    Object.assign(st, { status: 'ask', message: r.state === 'pending' && r.message && !/noch nicht reagiert/.test(r.message) ? r.message : TEXT[r.state] ?? TEXT.unknown });
+    note(`${st.message}${at}`); save();
   } else {
-    Object.assign(st, { status: 'attention', message: `${TEXT[r.state] ?? TEXT.unknown} – bitte im Add-on neu anmelden` }); note(st.message); save();
+    Object.assign(st, { status: 'attention', message: `${TEXT[r.state] ?? TEXT.unknown} – bitte im Add-on neu anmelden` }); note(`${st.message}${at}`); save();
     await push({ status: 'attention', at: st.lastRun, message: st.message, pages: r.html ? [{ kind: 'unknown', url: r.url, html: flow.slim(r.html) }] : undefined });
   }
   save();

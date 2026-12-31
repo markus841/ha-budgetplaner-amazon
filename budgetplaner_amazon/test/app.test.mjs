@@ -82,3 +82,16 @@ test('Faellig: einmal am Tag ab der eingestellten Zeit, nur wenn verbunden', asy
   tomorrow.setHours(3, 0, 0, 0); assert.equal(app.due(tomorrow), false, 'vor der Zeit');
   tomorrow.setHours(12, 0, 0, 0); assert.equal(app.due(tomorrow), true);
 });
+
+test('Amazon reagiert nicht rechtzeitig: Rueckfrage bleibt offen ("Nachsehen"), Verlauf nennt die Seite nach dem Klick', async () => {
+  Object.assign(mock.ctl, { mfaDelay: 2500 }); process.env.AMAZON_SUBMIT_WAIT = '600';
+  try {
+    await app.connect('otp@test.de', 'geheim');
+    const s = await app.answer('123456');
+    assert.equal(s.status, 'ask'); assert.equal(s.ask.state, 'pending'); assert.ok(s.ask.shot);
+    assert.match(s.log[0].text, /\/ap\//);
+    await new Promise((r) => setTimeout(r, 2400));
+    const t = await app.answer('');
+    assert.equal(t.status, 'ok');
+  } finally { Object.assign(mock.ctl, { mfaDelay: 0 }); delete process.env.AMAZON_SUBMIT_WAIT; }
+});

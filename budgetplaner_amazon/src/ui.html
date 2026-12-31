@@ -55,8 +55,8 @@ function draw() {
   if (s.ask) {
     h += `<section><h2>Amazon fragt nach</h2><p>${esc(s.message ?? '')}. So sieht die Seite gerade aus:</p>
       ${s.ask.shot ? `<img class="shot" alt="Amazon-Seite" src="data:image/jpeg;base64,${s.ask.shot}">` : ''}
-      ${s.ask.state === 'approval' ? `<p>Bestätige die Anmeldung über den Link oder die App und tippe dann auf „Nachsehen".</p>` : `<label>Deine Eingabe (Code bzw. Zeichen aus dem Bild)<input id="ans" autocomplete="one-time-code" inputmode="${s.ask.state === 'code' ? 'numeric' : 'text'}"></label>`}
-      <div class="acts">${s.ask.state === 'approval' ? '' : `<button class="pri" ${dis} data-a="answer">${wait ? 'Sende …' : 'Senden'}</button>`}<button ${dis} data-a="look">Nachsehen</button></div></section>`;
+      ${s.ask.state === 'pending' ? `<p>Deine Eingabe ist abgeschickt. Warte ein paar Sekunden und tippe dann auf „Nachsehen" – bitte keinen neuen Code senden.</p>` : s.ask.state === 'approval' ? `<p>Bestätige die Anmeldung über den Link oder die App und tippe dann auf „Nachsehen".</p>` : `<label>Deine Eingabe (Code bzw. Zeichen aus dem Bild)<input id="ans" autocomplete="one-time-code" inputmode="${s.ask.state === 'code' ? 'numeric' : 'text'}"></label>`}
+      <div class="acts">${s.ask.state === 'approval' || s.ask.state === 'pending' ? '' : `<button class="pri" ${dis} data-a="answer">${wait ? 'Sende …' : 'Senden'}</button>`}<button ${dis} data-a="look">Nachsehen</button></div></section>`;
   }
   if (s.status === 'new' || s.status === 'locked') {
     h += `<section><h2>${s.status === 'locked' ? 'Neue Zugangsdaten' : 'Mit Amazon verbinden'}</h2>

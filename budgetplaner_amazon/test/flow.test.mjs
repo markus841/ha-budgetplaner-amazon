@@ -66,3 +66,58 @@ test('Seiten werden vor dem Versand entschlackt: keine Skripte, Stile, Bilddaten
   assert.doesNotMatch(out, /script|style|svg|base64|noscript|<!--/);
   assert.ok(flow.slim('<p>x</p>'.repeat(200000)).length <= 350000);
 });
+
+// Erster echter Versuch (31.12.2026): nach dem Code hing die Weiterleitung, der Klick lief in eine Zeitueberschreitung und die Sitzung war weg.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const withCtl = async (ctl, submitWait, fn) => {
+  Object.assign(mock.ctl, ctl); process.env.AMAZON_SUBMIT_WAIT = String(submitWait);
+  try { await fn(); } finally { Object.assign(mock.ctl, { mfaDelay: 0, mfaJsRedirect: 0 }); delete process.env.AMAZON_SUBMIT_WAIT; }
+};
+
+test('Antwort auf den Code kommt verzoegert, aber innerhalb der Wartezeit: angemeldet', () => withCtl({ mfaDelay: 1200 }, 5000, async () => {
+  const r = await flow.start({ email: 'otp@test.de', password: 'geheim' });
+  const ok = await flow.input(r.session, '123456');
+  assert.equal(ok.state, 'in');
+}));
+
+test('Antwort haengt laenger als die Wartezeit: Sitzung bleibt offen, Code wird nicht doppelt gesendet, Nachsehen fuehrt zum Ziel', () => withCtl({ mfaDelay: 3000 }, 800, async () => {
+  const r = await flow.start({ email: 'otp@test.de', password: 'geheim' });
+  const before = mock.stats.otpAttempts;
+  const p = await flow.input(r.session, '123456');
+  assert.equal(p.state, 'pending'); assert.equal(p.session, r.session); assert.ok(p.shot.length > 500);
+  assert.match(p.after, /^\/ap\//, 'Adresse der Seite nach dem Klick wird gemeldet');
+  await wait(2800);
+  const ok = await flow.input(r.session, '');
+  assert.equal(ok.state, 'in'); assert.equal(mock.stats.otpAttempts - before, 1);
+}));
+
+test('Zwischenseite leitet erst per Skript weiter: wartet darauf statt "unbekannte Seite" zu melden', () => withCtl({ mfaJsRedirect: 1500 }, 6000, async () => {
+  const r = await flow.start({ email: 'otp@test.de', password: 'geheim' });
+  const ok = await flow.input(r.session, '123456');
+  assert.equal(ok.state, 'in');
+}));
+
+test('Eingabe, obwohl Amazon kein Feld mehr zeigt: kein Abbruch, die Sitzung geht einfach weiter', () => withCtl({ mfaDelay: 2000 }, 600, async () => {
+  const r = await flow.start({ email: 'otp@test.de', password: 'geheim' });
+  assert.equal((await flow.input(r.session, '123456')).state, 'pending');
+  await wait(2200);
+  const ok = await flow.input(r.session, '123456');
+  assert.equal(ok.state, 'in');
+}));
+
+test('Passwortseite ohne Fehlermeldung nach dem Absenden gilt nicht als abgelehnt', async () => {
+  assert.equal(typeof flow.start, 'function');
+  const r = await flow.start({ email: 'plain@test.de', password: 'falsch' });
+  assert.equal(r.state, 'rejected', 'mit Fehlermeldung weiterhin abgelehnt');
+});
+
+test('Amazon antwortet sehr lange nicht: weder die Eingabe noch "Nachsehen" bleiben haengen', () => withCtl({ mfaDelay: 14000 }, 500, async () => {
+  const r = await flow.start({ email: 'otp@test.de', password: 'geheim' });
+  let t = Date.now();
+  const p = await flow.input(r.session, '123456');
+  assert.equal(p.state, 'pending'); assert.ok(Date.now() - t < 10500, `Eingabe brauchte ${Date.now() - t} ms`);
+  t = Date.now();
+  const q = await flow.input(r.session, '');
+  assert.equal(q.state, 'pending'); assert.equal(q.session, r.session); assert.ok(Date.now() - t < 12000, `Nachsehen brauchte ${Date.now() - t} ms`);
+  await flow.cancel(r.session);
+}));

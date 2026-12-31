@@ -13,6 +13,8 @@ const orders = () => page('Meine Bestellungen', `<div class="order-card"><span>B
 
 export function startMock(port = 0) {
   const stats = { pwAttempts: 0, otpAttempts: 0 };
+  // Stellschrauben fuer Tests: Antwort auf den Code verzoegern (ms) bzw. erst eine Zwischenseite zeigen, die per Skript weiterleitet
+  const ctl = { mfaDelay: 0, mfaJsRedirect: 0 };
   const srv = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://x');
     let body = ''; for await (const c of req) body += c;
@@ -30,12 +32,18 @@ export function startMock(port = 0) {
       if (mode === 'captcha') return html(captcha());
       return login();
     }
-    if (u.pathname === '/ap/mfa') { stats.otpAttempts++; return f.get('otpCode') === OTP ? login() : html(mfaForm(f.get('email'), err('Der Code ist ungültig'))); }
+    if (u.pathname === '/ap/mfa') {
+      stats.otpAttempts++;
+      if (ctl.mfaDelay) await new Promise((r) => setTimeout(r, ctl.mfaDelay));
+      if (f.get('otpCode') !== OTP) return html(mfaForm(f.get('email'), err('Der Code ist ungültig')));
+      if (ctl.mfaJsRedirect) return html(page('Einen Moment', `<p>Du wirst weitergeleitet …</p><script>setTimeout(() => { location.href = '/your-orders/orders'; }, ${ctl.mfaJsRedirect});</script>`), 200, { 'set-cookie': 'sess=ok; Path=/; Max-Age=86400' });
+      return login();
+    }
     if (!inSess) return html('', 302, { location: '/ap/signin' });
     if (u.pathname === '/your-orders/orders') return html(orders());
     if (u.pathname === '/cpe/yourpayments/transactions') return html(page('Transaktionen', '<div>Visa ****3399 -153,20 € Bestellnr. 304-1111111-1111111</div>'));
     if (u.pathname === '/your-orders/order-details') return html(page('Bestelldetails', `<div>Bestellung ${u.searchParams.get('orderID')} LEGO 49,74 €</div>`));
     html(page('404', 'nicht gefunden'), 404);
   });
-  return new Promise((ok) => srv.listen(port, '127.0.0.1', () => ok({ base: `http://127.0.0.1:${srv.address().port}`, stats, close: () => srv.close() })));
+  return new Promise((ok) => srv.listen(port, '127.0.0.1', () => ok({ base: `http://127.0.0.1:${srv.address().port}`, stats, ctl, close: () => { srv.closeAllConnections?.(); srv.close(); } })));
 }

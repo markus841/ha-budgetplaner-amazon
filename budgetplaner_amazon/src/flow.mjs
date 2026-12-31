@@ -63,26 +63,59 @@ export async function detect(page) {
   return { state: 'in' };
 }
 
-async function submit(page, field) {
-  const b = await vis(page, SEL.submit);
-  await Promise.all([page.waitForLoadState('domcontentloaded').catch(() => {}), b ? b.click() : field.press('Enter')]);
-  await settle(page);
+const submitWait = () => Number(process.env.AMAZON_SUBMIT_WAIT ?? 60000);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Ergebnis von p, spaetestens nach ms der Ersatzwert. */
+const within = (p, ms, fallback) => Promise.race([p, sleep(ms).then(() => fallback)]);
+const pathOf = (page) => { try { return new URL(page.url()).pathname; } catch { return ''; } };
+
+/**
+ * Formular absenden. Der Klick wartet NICHT auf die Navigation (Playwright bricht sonst nach 30 s ab, obwohl der Klick durch war –
+ * so ging am 31.12.2026 die Sitzung nach dem Code verloren). Stattdessen selbst bis zu AMAZON_SUBMIT_WAIT warten, bis die Seite
+ * wechselt oder das Feld verschwindet. Rueckgabe false = Amazon hat (noch) nicht reagiert.
+ */
+async function submit(s, field) {
+  const page = s.page;
+  let navigated = false;
+  const onNav = (f) => { if (f === page.mainFrame()) navigated = true; };
+  page.on('framenavigated', onNav);
+  try {
+    const b = await vis(page, SEL.submit);
+    if (b) await b.click({ noWaitAfter: true, timeout: 15000 }); else await field.press('Enter', { noWaitAfter: true, timeout: 15000 });
+    const end = Date.now() + submitWait();
+    let changed = false;
+    while (Date.now() < end) {
+      await sleep(250);
+      // Abfragen an die Seite koennen haengen, solange eine Navigation unterwegs ist → nie laenger warten als die Frist
+      const v = await within(field.isVisible().catch(() => false), Math.max(50, end - Date.now()), true);
+      if (navigated || !v) { changed = true; break; }
+    }
+    if (changed) await page.waitForLoadState('domcontentloaded', { timeout: Math.max(1000, end - Date.now()) }).catch(() => {});
+    if (changed) await settle(page);
+    s.after = pathOf(page);
+    return changed;
+  } finally { page.off('framenavigated', onNav); }
 }
+const PENDING = { state: 'pending', message: 'Amazon hat auf die Eingabe noch nicht reagiert' };
 
 /** Geht so weit, wie es ohne den Nutzer geht. */
 async function advance(s) {
   for (let i = 0; i < 8; i++) {
-    const d = await detect(s.page);
+    let d = await detect(s.page);
+    // Zwischenseite ("Du wirst weitergeleitet"): kurz abwarten, ob Amazon von selbst weitergeht
+    for (const end = Date.now() + Math.min(12000, submitWait()); d.state === 'unknown' && Date.now() < end; ) { await s.page.waitForTimeout(400); d = await detect(s.page); }
     if (d.state === 'email') {
-      if (s.emailTried) return { state: 'rejected', message: d.message ?? 'Amazon nimmt die E-Mail-Adresse nicht an' };
+      // abgelehnt nur mit Fehlermeldung; dieselbe Seite ohne Meldung heisst: Amazon haengt noch
+      if (s.emailTried) return d.message ? { state: 'rejected', message: d.message } : PENDING;
       s.emailTried = true;
-      const f = await vis(s.page, SEL.email); await f.fill(s.email); await submit(s.page, f);
+      const f = await vis(s.page, SEL.email); await f.fill(s.email);
+      if (!(await submit(s, f))) return PENDING;
     } else if (d.state === 'password') {
-      if (s.pwTried) return { state: 'rejected', message: d.message ?? 'Amazon nimmt das Passwort nicht an' };
+      if (s.pwTried) return d.message ? { state: 'rejected', message: d.message } : PENDING;
       s.pwTried = true;
       const f = await vis(s.page, SEL.password); await f.fill(s.password);
       const r = await vis(s.page, SEL.remember); if (r) await r.check().catch(() => {});
-      await submit(s.page, f);
+      if (!(await submit(s, f))) return PENDING;
     } else return d;
   }
   return { state: 'unknown', message: 'Anmeldung dreht sich im Kreis' };
@@ -110,14 +143,14 @@ async function finish(s, d, keep) {
     if (pages) {
       const storageState = await s.context.storageState();
       await close(s);
-      return { state: 'in', pages, storageState, orderIds: [...new Set(pages[0].html.match(/\b\d{3}-\d{7}-\d{7}\b/g) ?? [])].length };
+      return { state: 'in', after: s.after, pages, storageState, orderIds: [...new Set(pages[0].html.match(/\b\d{3}-\d{7}-\d{7}\b/g) ?? [])].length };
     }
     d = await advance(s); // Amazon wollte fuer die Bestellungen doch noch etwas
     if (d.state === 'in') d = { state: 'unknown', message: 'Bestellseite nicht erreichbar' };
   }
-  const shot = (await s.page.screenshot({ type: 'jpeg', quality: 55 }).catch(() => null))?.toString('base64');
-  const out = { state: d.state, message: d.message, shot, url: s.page.url().split('?')[0] };
-  const interactive = ['code', 'captcha', 'approval', 'unknown'].includes(d.state);
+  const shot = (await within(s.page.screenshot({ type: 'jpeg', quality: 55 }).catch(() => null), 8000, null))?.toString('base64');
+  const out = { state: d.state, message: d.message, shot, url: s.page.url().split('?')[0], after: s.after ?? pathOf(s.page) };
+  const interactive = ['code', 'captcha', 'approval', 'unknown', 'pending'].includes(d.state);
   if (keep && interactive) { sessions.set(s.id, s); touch(s); return { ...out, session: s.id }; }
   if (d.state === 'unknown') out.html = await s.page.content().catch(() => undefined);
   await close(s);
@@ -141,16 +174,23 @@ export async function input(id, text) {
   const s = sessions.get(id);
   if (!s) throw new Error('Sitzung abgelaufen – bitte neu verbinden');
   touch(s);
+  // Fehler beenden die Sitzung NICHT: hat Amazon die Eingabe schon angenommen, haengen daran die Cookies. Der Nutzer kann nachsehen.
   try {
-    if (text) {
-      const f = (await vis(s.page, SEL.code)) ?? (await vis(s.page, SEL.captcha)) ?? (await vis(s.page, 'input[type="text"], input[type="tel"], input[type="number"]'));
-      if (!f) throw new Error('Amazon zeigt kein Eingabefeld');
+    const find = async () => (await vis(s.page, SEL.code)) ?? (await vis(s.page, SEL.captcha)) ?? (await vis(s.page, 'input[type="text"], input[type="tel"], input[type="number"]'));
+    const f = text ? await within(find(), 8000, null) : null;
+    if (f) {
       await f.fill(String(text).trim());
       const r = await vis(s.page, SEL.remember); if (r) await r.check().catch(() => {});
-      await submit(s.page, f);
-    } else await settle(s.page);
-    return await finish(s, await advance(s), true);
-  } catch (e) { await close(s); throw e; }
+      if (!(await submit(s, f))) return await finish(s, PENDING, true);
+    }
+    // Kein Feld (mehr) oder nur "Nachsehen": schauen, wo Amazon inzwischen steht. Haengt die Seite weiter, nach einer Frist aufgeben
+    // (Abfragen blockieren waehrend einer laufenden Navigation) – die Sitzung bleibt offen.
+    const d = await within(advance(s), Math.min(20000, submitWait() * 4) + 1000, PENDING);
+    return await finish(s, d, true);
+  } catch (e) {
+    if (s.page.isClosed()) { await close(s); throw e; }
+    return await finish(s, { state: 'pending', message: `Fehler beim Bedienen der Amazon-Seite: ${String(e.message).split('\n')[0].slice(0, 160)}` }, true);
+  }
 }
 export async function cancel(id) { const s = sessions.get(id); if (s) await close(s); }
 

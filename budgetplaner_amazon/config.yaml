@@ -1,0 +1,23 @@
+name: Budgetplaner Amazon-Bestellungen
+version: "0.1.0"
+slug: budgetplaner_amazon
+description: Meldet sich bei Amazon an, liest die Bestellungen und liefert sie an den Budgetplaner. Zugangsdaten bleiben auf diesem Gerät.
+arch:
+  - amd64
+init: false
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:package-variant-closed
+panel_title: Amazon-Bestellungen
+environment:
+  INGRESS_ONLY: "1"
+  DATA_DIR: /data
+  TZ: Europe/Berlin
+options:
+  budget_url: ""
+  token: ""
+  hour: 9
+schema:
+  budget_url: url
+  token: password
+  hour: int(0,23)

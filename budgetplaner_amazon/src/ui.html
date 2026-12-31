@@ -56,7 +56,8 @@ function draw() {
       ${s.message ? `<p style="color:var(--amber)">${esc(s.message)}</p>` : ''}
       <div class="line"><span>Letzter Abruf</span><b>${fmt(s.lastRun)}</b></div>
       <div class="line"><span>Letzter erfolgreicher Abruf</span><b>${fmt(s.lastOk)}</b></div>
-      <div class="line"><span>Bestellnummern auf der Seite</span><b>${s.orders ?? '–'}</b></div>
+      <div class="line"><span>Bestellungen der letzten 3 Monate</span><b>${s.orders ?? '–'}</b></div>
+      ${s.more ? `<div class="line"><span>Einzelheiten fehlen noch für</span><b>${s.more} · folgt automatisch</b></div>` : ''}
       <div class="line"><span>Lieferung ans Budget-Tool</span><b>${s.pendingPush ? 'steht noch aus' : 'erledigt'}</b></div>
       <div class="acts" style="margin-top:12px">
         ${s.status === 'ok' ? `<button class="pri" ${dis} data-a="run">Jetzt abrufen</button>` : ''}

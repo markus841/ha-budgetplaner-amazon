@@ -1,5 +1,5 @@
 name: Budgetplaner Amazon-Bestellungen
-version: "0.1.3"
+version: "0.2.0"
 slug: budgetplaner_amazon
 description: Meldet sich bei Amazon an, liest die Bestellungen und liefert sie an den Budgetplaner. Zugangsdaten bleiben auf diesem Gerät.
 arch:

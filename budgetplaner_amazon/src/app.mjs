@@ -22,7 +22,7 @@ const day = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 export function status() {
   const o = opt();
   return { status: st.status, email: st.email ? st.email.replace(/^(.).*(@.*)$/, '$1…$2') : null, message: st.message ?? null,
-    lastRun: st.lastRun ?? null, lastOk: st.lastOk ?? null, orders: st.orders ?? null, busy, doing: busy ? doing : null,
+    lastRun: st.lastRun ?? null, lastOk: st.lastOk ?? null, orders: st.orders ?? null, more: st.more ?? 0, busy, doing: busy ? doing : null,
     ask: ask ? { state: ask.state, shot: ask.shot, message: ask.message ?? null } : null,
     pendingPush: existsSync(F.pending), configured: !!(o.url && o.token), log: (st.log ?? []).slice(0, 10) };
 }
@@ -64,8 +64,10 @@ async function handle(r, auto) {
   // Adresse nach dem letzten Klick und Seitenaufrufe danach (ohne Parameter), hilft bei der Fehlersuche
   const at = (r.after ? ` · Seite: ${r.after}` : '') + (r.net ? ` · Netz: ${r.net}` : '');
   if (r.state === 'in') {
-    Object.assign(st, { status: 'ok', storageState: r.storageState, lastOk: st.lastRun, message: null, orders: r.orderIds });
-    note(`Abruf ok · ${r.orderIds} Bestellnummern, ${r.pages.length} Seiten${at}`); save();
+    // gelesene Detailseiten merken, damit jede Bestellung nur einmal geoeffnet wird
+    Object.assign(st, { status: 'ok', storageState: r.storageState, lastOk: st.lastRun, message: null, orders: r.orderIds, more: r.more ?? 0,
+      known: [...new Set([...(r.detailIds ?? []), ...(st.known ?? [])])].slice(0, 3000) });
+    note(`Abruf ok · ${r.orderIds} Bestellungen, ${r.pages.length} Seiten${r.more ? ` · noch ${r.more} Bestellung${r.more === 1 ? '' : 'en'} ohne Einzelheiten, folgt automatisch` : ''}${at}`); save();
     await push({ status: 'ok', at: st.lastRun, pages: r.pages });
   } else if (r.state === 'rejected') {
     Object.assign(st, { status: 'locked', message: r.message ?? TEXT.rejected }); note(`Abgelehnt: ${st.message}${at}`); save();
@@ -94,18 +96,20 @@ export const connect = (email, password) => guard('Melde bei Amazon an', async (
   if (email && password) Object.assign(st, { email: String(email).trim(), password: String(password), storageState: null });
   if (!st.email || !st.password) { st.message = 'E-Mail und Passwort fehlen'; return status(); }
   save();
-  return handle(await flow.start({ email: st.email, password: st.password, storageState: st.storageState ?? undefined }), false);
+  return handle(await flow.start({ email: st.email, password: st.password, storageState: st.storageState ?? undefined, known: st.known }), false);
 });
 /** Antwort auf Amazons Rueckfrage; leer = nur nachsehen, ob die Bestaetigung durch ist. */
 export const answer = (text) => guard(text ? 'Sende deine Eingabe an Amazon und warte auf die Antwort' : 'Sehe bei Amazon nach', async () => { if (!ask) return status(); return handle(await flow.input(ask.session, text), false); });
 /** Abruf. auto = vom Zeitplan: nur im Zustand ok, nie mit Rueckfrage. */
 export const run = (auto) => guard('Lese die Bestellungen bei Amazon', async () => {
   if (st.status !== 'ok' || !st.email) return status();
-  return handle(await flow.fetchOrders({ email: st.email, password: st.password, storageState: st.storageState ?? undefined }), auto);
+  return handle(await flow.fetchOrders({ email: st.email, password: st.password, storageState: st.storageState ?? undefined, known: st.known }), auto);
 });
 /** Einmal am Tag ab der eingestellten Stunde, um bis zu 40 Minuten versetzt (je Tag fest). */
 export function due(now = new Date()) {
   if (st.status !== 'ok' || busy) return false;
+  // Detailseiten kommen in Etappen: solange welche fehlen, alle 30 Minuten weiter
+  if (st.more > 0 && st.lastRun) return now - new Date(st.lastRun) >= 30 * 60e3;
   if (st.lastRun && day(new Date(st.lastRun)) === day(now)) return false;
   const jitter = (now.getDate() * 7 + now.getMonth() * 13) % 40;
   return now.getHours() * 60 + now.getMinutes() >= opt().hour * 60 + jitter;

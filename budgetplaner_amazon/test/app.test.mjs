@@ -27,9 +27,9 @@ beforeEach(async () => { await app.reset(); got.length = 0; budgetUp = true; });
 
 test('Verbinden: Status ok, Seiten an das Budget-Tool geliefert, Passwort nie in der Statusausgabe', async () => {
   const s = await app.connect('plain@test.de', 'geheim');
-  assert.equal(s.status, 'ok'); assert.equal(got.length, 4, 'eine Seite je Aufruf (Groessengrenze des Budget-Tools)');
+  assert.equal(s.status, 'ok'); assert.equal(got.length, 6, 'eine Seite je Aufruf (Groessengrenze des Budget-Tools)');
   assert.equal(got[0].url, '/api/amazon/ingest'); assert.equal(got[0].body.status, 'ok');
-  assert.deepEqual(got.map((g) => g.body.page.kind), ['orders', 'transactions', 'details', 'details']);
+  assert.deepEqual(got.map((g) => g.body.page.kind), ['orders', 'orders', 'transactions', 'details', 'details', 'details']);
   assert.equal(new Set(got.map((g) => g.body.at)).size, 1, 'alle Seiten eines Abrufs tragen denselben Zeitpunkt');
   assert.match(got[0].body.page.html, /304-1111111-1111111/);
   assert.doesNotMatch(JSON.stringify(s), /geheim/); assert.doesNotMatch(JSON.stringify(got), /geheim/);
@@ -51,7 +51,7 @@ test('Rueckfrage beim Verbinden: Bild und Feld, nach dem Code ok', async () => {
   assert.equal(s.status, 'ask'); assert.equal(s.ask.state, 'code'); assert.ok(s.ask.shot.length > 500);
   assert.equal(s.busy, false, 'Antwort darf nicht mehr beschaeftigt melden, sonst bleiben die Knoepfe gesperrt');
   const t = await app.answer('123456');
-  assert.equal(t.status, 'ok'); assert.equal(t.ask, null); assert.equal(got.filter((g) => g.body.page).length, 4);
+  assert.equal(t.status, 'ok'); assert.equal(t.ask, null); assert.equal(got.filter((g) => g.body.page).length, 6);
 });
 
 test('Automatischer Abruf trifft auf Rueckfrage: wartet auf den Nutzer und pausiert', async () => {
@@ -71,7 +71,7 @@ test('Budget-Tool nicht erreichbar: Lieferung wird aufgehoben und spaeter nachge
   assert.equal(s.status, 'ok'); assert.equal(s.pendingPush, true); assert.equal(got.length, 0);
   budgetUp = true;
   await app.flush();
-  assert.equal(got.length, 4); assert.equal(app.status().pendingPush, false);
+  assert.equal(got.length, 6); assert.equal(app.status().pendingPush, false);
 });
 
 test('Faellig: einmal am Tag ab der eingestellten Zeit, nur wenn verbunden', async () => {
@@ -94,4 +94,18 @@ test('Amazon reagiert nicht rechtzeitig: Rueckfrage bleibt offen ("Nachsehen"), 
     const t = await app.answer('');
     assert.equal(t.status, 'ok');
   } finally { Object.assign(mock.ctl, { mfaDelay: 0 }); delete process.env.AMAZON_SUBMIT_WAIT; }
+});
+
+test('Detailseiten in Etappen: gelesene Bestellungen merkt sich das Add-on, der Rest folgt im naechsten Lauf ohne den Nutzer', async () => {
+  process.env.AMAZON_DETAILS = '2';
+  try {
+    const s = await app.connect('plain@test.de', 'geheim');
+    assert.equal(s.more, 1); assert.match(s.log[0].text, /noch 1 Bestellung/);
+    assert.equal(app.due(new Date(Date.now() + 60e3)), false, 'nicht sofort wieder');
+    assert.equal(app.due(new Date(Date.now() + 31 * 60e3)), true, 'Rest nach einer halben Stunde, auch wenn heute schon gelaufen');
+    got.length = 0;
+    const t = await app.run(true);
+    assert.equal(t.more, 0); assert.deepEqual(got.filter((g) => g.body.page.kind === 'details').length, 1);
+    assert.equal(app.due(new Date(Date.now() + 31 * 60e3)), false);
+  } finally { delete process.env.AMAZON_DETAILS; }
 });

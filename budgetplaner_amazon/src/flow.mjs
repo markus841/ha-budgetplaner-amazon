@@ -4,6 +4,7 @@
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 const { chromium } = createRequire(import.meta.url)('playwright');
+import { compactInPage } from './compact.mjs';
 
 const BASE = (process.env.AMAZON_BASE ?? 'https://www.amazon.de').replace(/\/$/, '');
 const ORDERS = '/your-orders/orders?timeFilter=months-3';
@@ -132,29 +133,47 @@ async function advance(s) {
   return { state: 'unknown', message: 'Anmeldung dreht sich im Kreis' };
 }
 
+/**
+ * Liest Bestellliste (alle Seiten der letzten 3 Monate), Zahlungen und die Detailseiten der Bestellungen, die noch nicht gelesen
+ * wurden (s.known) – je Lauf hoechstens AMAZON_DETAILS, der Rest folgt im naechsten Lauf (more). Geliefert wird nur der Inhalt
+ * (compactInPage), nicht die ganze Seite.
+ */
 async function collect(s) {
   const pages = [];
   const grab = async (kind, path) => {
     await s.page.goto(BASE + path, { waitUntil: 'domcontentloaded', timeout: 45000 }); await settle(s.page);
-    if ((await detect(s.page)).state !== 'in') return false;
-    pages.push({ kind, url: s.page.url().slice(0, 500), html: slim(await s.page.content()) });
-    return true;
+    if ((await detect(s.page)).state !== 'in') return null;
+    const html = await within(s.page.evaluate(compactInPage).catch(() => null), 15000, null) ?? slim(await s.page.content());
+    const p = { kind, url: s.page.url().slice(0, 500), html }; pages.push(p);
+    return p;
   };
+  // Bestellnummern nur aus den Bestellkarten (auf der Seite stehen auch fremde Nummern, z. B. Rueckruf-Hinweise)
+  const idsOn = () => s.page.evaluate(() => [...document.querySelectorAll('.order-card .yohtmlc-order-id')].map((e) => (e.textContent.match(/\d{3}-\d{7}-\d{7}/) ?? [])[0]).filter(Boolean)).catch(() => []);
   if (!(await grab('orders', ORDERS))) return null;
-  const ids = [...new Set(pages[0].html.match(/\b\d{3}-\d{7}-\d{7}\b/g) ?? [])];
+  const ids = new Set(await idsOn());
+  const last = await s.page.evaluate(() => Math.max(1, ...[...document.querySelectorAll('.a-pagination li')].map((li) => Number(li.textContent.trim())).filter((n) => n > 0 && n < 500))).catch(() => 1);
+  for (let i = 1; i < Math.min(last, Number(process.env.AMAZON_ORDER_PAGES ?? 20)); i++) {
+    if (!(await grab('orders', `${ORDERS}&page=${i}`))) break;
+    for (const id of await idsOn()) ids.add(id);
+  }
   await grab('transactions', TRANSACTIONS);
-  // Probelauf: nur wenige Detailseiten, um den Aufbau zu sehen
-  for (const id of ids.slice(0, Number(process.env.AMAZON_DETAILS ?? 3))) await grab('details', DETAILS(id));
-  return pages;
+  const known = new Set(s.known ?? []), todo = [...ids].filter((id) => !known.has(id)), max = Number(process.env.AMAZON_DETAILS ?? 40);
+  const detailIds = [];
+  for (const id of todo.slice(0, max)) {
+    const p = await grab('details', DETAILS(id)).catch(() => null);
+    // nur als gelesen merken, wenn Amazon die Bestellung wirklich gezeigt hat (sonst beim naechsten Lauf noch einmal)
+    if (p && p.html.includes('data-component="orderId"')) detailIds.push(id);
+  }
+  return { pages, orderIds: ids.size, detailIds, more: todo.length - detailIds.length };
 }
 
 async function finish(s, d, keep) {
   if (d.state === 'in') {
-    const pages = await collect(s);
-    if (pages) {
+    const got = await collect(s);
+    if (got) {
       const storageState = await s.context.storageState();
       await close(s);
-      return { state: 'in', after: s.after, net: s.net, pages, storageState, orderIds: [...new Set(pages[0].html.match(/\b\d{3}-\d{7}-\d{7}\b/g) ?? [])].length };
+      return { state: 'in', after: s.after, net: s.net, ...got, storageState };
     }
     d = await advance(s); // Amazon wollte fuer die Bestellungen doch noch etwas
     if (d.state === 'in') d = { state: 'unknown', message: 'Bestellseite nicht erreichbar' };
@@ -170,9 +189,9 @@ async function finish(s, d, keep) {
 function touch(s) { clearTimeout(s.timer); s.timer = setTimeout(() => close(s), SESSION_TTL); s.timer.unref?.(); }
 async function close(s) { clearTimeout(s.timer); sessions.delete(s.id); await s.context.close().catch(() => {}); }
 
-async function open({ email, password, storageState }) {
+async function open({ email, password, storageState, known }) {
   const context = await newContext(storageState);
-  const s = { id: randomUUID(), context, page: await context.newPage(), email, password };
+  const s = { id: randomUUID(), context, page: await context.newPage(), email, password, known };
   await s.page.goto(BASE + ORDERS, { waitUntil: 'domcontentloaded', timeout: 45000 }); await settle(s.page);
   return s;
 }

@@ -10,7 +10,7 @@ after(async () => { await flow.shutdown(); mock.close(); });
 test('Anmeldung ohne Rueckfrage: angemeldet, Seiten gelesen, Sitzung zum Speichern', async () => {
   const r = await flow.start({ email: 'plain@test.de', password: 'geheim' });
   assert.equal(r.state, 'in');
-  assert.deepEqual(r.pages.map((p) => p.kind), ['orders', 'transactions', 'details', 'details']);
+  assert.deepEqual(r.pages.map((p) => p.kind), ['orders', 'orders', 'transactions', 'details', 'details', 'details']);
   assert.match(r.pages[0].html, /304-1111111-1111111/);
   assert.ok(r.storageState.cookies.some((c) => c.name === 'sess'));
   assert.equal(r.session, undefined);
@@ -35,7 +35,7 @@ test('Zwei-Schritt-Code: Rueckfrage mit Bild, nach Eingabe angemeldet', async ()
   const wrong = await flow.input(r.session, '000000');
   assert.equal(wrong.state, 'code'); assert.equal(wrong.session, r.session);
   const ok = await flow.input(r.session, '123456');
-  assert.equal(ok.state, 'in'); assert.equal(ok.pages.length, 4);
+  assert.equal(ok.state, 'in'); assert.equal(ok.pages.length, 6);
   await assert.rejects(() => flow.input(r.session, '1'), /Sitzung/);
 });
 
@@ -123,3 +123,24 @@ test('Amazon antwortet sehr lange nicht: weder die Eingabe noch "Nachsehen" blei
   assert.equal(q.state, 'pending'); assert.equal(q.session, r.session); assert.ok(Date.now() - t < 12000, `Nachsehen brauchte ${Date.now() - t} ms`);
   await flow.cancel(r.session);
 }));
+
+// Schritt 2 (31.12.2026): 112 Bestellungen auf 12 Seiten, Seiten ueber 350.000 Zeichen – alles lesen, aber schlank und in Etappen
+test('Bestellliste wird ueber alle Seiten gelesen; Detailseiten nur fuer echte Bestellungen der Liste', async () => {
+  const r = await flow.start({ email: 'plain@test.de', password: 'geheim' });
+  assert.deepEqual(r.detailIds, ['304-1111111-1111111', '304-2222222-2222222', '304-3333333-3333333']); assert.equal(r.more, 0); assert.equal(r.orderIds, 3);
+  assert.match(r.pages[1].url, /page=1/); assert.match(r.pages[1].html, /304-3333333-3333333/);
+});
+test('Geliefert wird nur der Inhalt: keine Kopfzeile, Empfehlungen, Skripte, Adresse, Kundenkennungen', async () => {
+  const r = await flow.start({ email: 'plain@test.de', password: 'geheim' });
+  for (const p of r.pages) { assert.doesNotMatch(p.html, /Erika|Musterweg|geheim|Empfehlung|kunde123|data-csa|data-a-hires|<script/, p.kind); assert.ok(p.html.length < 3000, `${p.kind}: ${p.html.length}`); }
+  assert.match(r.pages[0].html, /class="yohtmlc-order-id"/); assert.match(r.pages[0].html, /order-details\?orderID=304-1111111-1111111"/);
+  assert.match(r.pages.at(-1).html, /data-component="unitPrice"/);
+});
+test('Schon gelesene Bestellungen werden nicht noch einmal geoeffnet; je Lauf hoechstens so viele Detailseiten wie eingestellt', async () => {
+  process.env.AMAZON_DETAILS = '1';
+  try {
+    const before = mock.stats.details.length;
+    const r = await flow.start({ email: 'plain@test.de', password: 'geheim', known: ['304-1111111-1111111'] });
+    assert.deepEqual(r.detailIds, ['304-2222222-2222222']); assert.equal(r.more, 1); assert.equal(mock.stats.details.length - before, 1);
+  } finally { delete process.env.AMAZON_DETAILS; }
+});
